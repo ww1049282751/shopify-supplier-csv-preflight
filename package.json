@@ -1,0 +1,30 @@
+{
+  "name": "shopify-supplier-csv-preflight",
+  "version": "1.0.0",
+  "description": "Zero-dependency CLI pre-flight checker for Shopify supplier CSV files: catches scientific-notation barcodes (8.91E+11), leading-zero risks, duplicate/missing SKUs, $0/below-cost prices, cover-row header drift, and blank-cell overwrites.",
+  "type": "module",
+  "bin": {
+    "shopify-csv-preflight": "./bin/cli.mjs"
+  },
+  "exports": "./src/preflight.mjs",
+  "scripts": {
+    "test": "node --test test/preflight.test.mjs",
+    "demo": "node bin/cli.mjs samples/dirty-supplier-sample.csv"
+  },
+  "keywords": [
+    "shopify",
+    "csv",
+    "barcode",
+    "gtin",
+    "upc",
+    "ean",
+    "supplier",
+    "wholesale",
+    "ecommerce",
+    "preflight"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
