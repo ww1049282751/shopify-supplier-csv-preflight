@@ -1,14 +1,23 @@
 # shopify-supplier-csv-preflight
 
-A lightweight, **zero-dependency** Node.js CLI pre-flight checker for Shopify supplier CSV files. Catch the 5 classic wholesale spreadsheet disasters **before** you hit Import in Shopify Admin.
+[![Free Browser Checker](https://img.shields.io/badge/Free_Browser_Tool-Check_.xlsx_%2F_.csv_in_3s-111111?style=flat-square)](https://rowlatch.crisplo.com/free-csv-check?utm_source=github_preflight_badge)
+[![Zero Dependencies](https://img.shields.io/badge/Node.js-Zero_Dependencies-2e7d32?style=flat-square)](#quick-start)
+[![License: MIT](https://img.shields.io/badge/License-MIT-555555?style=flat-square)](#license)
 
-> **Don't want to install Node.js or dealing with multi-sheet `.xlsx` / `.xls` vendor price lists?**
-> Use the free 100% browser-local version (zero file upload, supports `.xlsx`, `.xls`, `.csv`, `.tsv` up to 20,000 rows):
-> **[RowLatch Free Supplier CSV & Excel Pre-Flight Check →](https://rowlatch.crisplo.com/free-csv-check)**
+Stop `$0.00` promo bleeds, `8.91E+11` scientific-notation barcodes, duplicate SKUs, shifted cover rows, and blank-cell wipes **before** a messy supplier spreadsheet hits your live Shopify store.
+
+### Try It Instantly in Your Browser (No Install · Zero File Upload)
+
+Dealing with multi-sheet `.xlsx` / `.xls` vendor price lists or want a visual red/yellow diagnostic table right now?
+
+- **[Run the Free 3-Second Shopify Supplier CSV & Excel Safety Checker →](https://rowlatch.crisplo.com/free-csv-check?utm_source=github_preflight_hero)**  
+  Runs 100% inside your browser (up to 10 MB / 20,000 rows). Unannounced promo pricing, wholesale cost sheets, and warehouse barcodes never leave your device.
+- **[Claim Free 1-on-1 Setup for Your Messiest Supplier Sheet + Priority Shopify Launch Link →](https://rowlatch.crisplo.com/free-csv-check?utm_source=github_preflight_concierge#concierge-setup)**  
+  First 10 multi-brand Shopify stores get a reusable vendor mapping template built 1-on-1 for free (plus priority access to the official RowLatch Shopify App Store install link on launch day, with a free forever tier for 15 live SKUs/mo).
 
 ---
 
-## What It Catches
+## What It Catches (5 Classic Shopify Supplier CSV Disasters)
 
 | Severity | Check | Why It Breaks Live Shopify Stores |
 | :--- | :--- | :--- |
@@ -21,7 +30,7 @@ A lightweight, **zero-dependency** Node.js CLI pre-flight checker for Shopify su
 
 ---
 
-## Quick Start
+## Quick Start (Zero-Dependency CLI)
 
 Requires **Node.js 18+** (zero `npm install` dependencies).
 
@@ -79,11 +88,15 @@ console.log(report.status, report.errorCount, report.warningCount);
 
 ---
 
-## Related Guides & Browser Tool
+## Shopify Supplier CSV Troubleshooting Guides (6 Free Guides)
 
-- **No-install browser tool (`.xlsx`, `.xls`, `.csv`, `.tsv`, 100% local Web Worker):** [https://rowlatch.crisplo.com/free-csv-check](https://rowlatch.crisplo.com/free-csv-check)
-- **Guide — Fix Excel Scientific Notation Barcodes (`8.91E+11`) & Missing Leading Zeros:** [https://rowlatch.crisplo.com/guides/fix-shopify-csv-barcode-scientific-notation](https://rowlatch.crisplo.com/guides/fix-shopify-csv-barcode-scientific-notation)
-- **Guide — Stop Supplier CSV Header Drift & Blank Cells from Wiping Shopify Stock and Copy:** [https://rowlatch.crisplo.com/guides/shopify-supplier-csv-header-drift-safe-sync](https://rowlatch.crisplo.com/guides/shopify-supplier-csv-header-drift-safe-sync)
+- **Free Browser Checker (`.xlsx`, `.xls`, `.csv`, `.tsv` · zero upload):** [rowlatch.crisplo.com/free-csv-check](https://rowlatch.crisplo.com/free-csv-check?utm_source=github_preflight_guides)
+- **Fix Excel Scientific Notation Barcodes (`8.91E+11`) & Missing Leading Zeros:** [Guide](https://rowlatch.crisplo.com/guides/fix-shopify-csv-barcode-scientific-notation)
+- **Stop Supplier CSV Header Drift & Blank Cells from Wiping Live Shopify Stock & Copy:** [Guide](https://rowlatch.crisplo.com/guides/shopify-supplier-csv-header-drift-safe-sync)
+- **Prevent `$0.00` Price Overwrites & Below-Cost Supplier Imports:** [Guide](https://rowlatch.crisplo.com/guides/shopify-csv-price-zero-overwrite-prevention)
+- **Fix Duplicate SKU & Missing Variant Errors in Multi-Size Shopify CSVs:** [Guide](https://rowlatch.crisplo.com/guides/shopify-duplicate-sku-variant-import-fix)
+- **Convert Supplier `.xlsx` Price Lists to Shopify CSV Without Breaking Barcodes:** [Guide](https://rowlatch.crisplo.com/guides/convert-supplier-xlsx-to-shopify-csv-without-breaking-barcodes)
+- **Stop Partial Supplier Restock CSVs & Blank Cells from Wiping Live Inventory:** [Guide](https://rowlatch.crisplo.com/guides/shopify-inventory-csv-blank-cell-wipe-fix)
 
 ---
 
