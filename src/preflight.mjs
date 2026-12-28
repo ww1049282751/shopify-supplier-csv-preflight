@@ -1,22 +1,44 @@
 /**
- * Zero-dependency Shopify supplier CSV pre-flight analyzer.
- * Detects:
+ * Zero-dependency Shopify supplier CSV pre-flight analyzer & repair previewer (v0.2.0).
+ * Detects & previews lossless repairs for:
  *   1. Corrupted scientific-notation barcodes (e.g. 8.91E+11) & leading-zero risks
- *   2. Duplicate or missing SKUs
- *   3. $0, negative, or below-cost retail prices
- *   4. Cover/banner rows shifting headers away from Row 1
- *   5. High-risk blank cells in Shopify copy/metadata columns (overwrite wipe risk)
+ *   2. European comma decimals (1.249,99 € -> 1249.99, 19,99 -> 19.99 avoiding $1,999.00 bug)
+ *      and international currency symbols (€, £, CA$, US$, EUR, GBP, CAD)
+ *   3. Duplicate or missing SKUs
+ *   4. $0, negative, or below-cost retail prices
+ *   5. Cover/banner rows shifting headers away from Row 1
+ *   6. High-risk blank cells in Shopify copy/metadata columns (overwrite wipe risk)
+ *   7. OWASP spreadsheet formula injection cells (=, +, -, @)
  */
 
 const SCIENTIFIC_RE = /^\d+(?:\.\d+)?[eE][+-]?\d+$/;
 const DIGITS_ONLY_RE = /^\d+$/;
+const FORMULA_ERROR_RE = /^#(?:REF!|VALUE!|NAME\?|DIV\/0!|N\/A|NUM!|NULL!)$/i;
+const FORMULA_INJECTION_RE = /^[=+\-@\t\r]/;
+const PURE_SIGNED_NUMBER_RE = /^[+-]?\d+(?:\.\d+)?$/;
+const EU_DECIMAL_NUMERIC_RE = /^(?:\d{1,3}(?:[.\s\u00A0\u202F]\d{3})+|\d+),\d{1,2}$/;
+const UTF8_BOM = "\uFEFF";
 
 const HEADER_ALIASES = {
-  sku: ["variant sku", "sku", "vendor sku", "item sku", "item code", "part number", "style sku"],
-  barcode: ["variant barcode", "barcode", "upc", "ean", "gtin", "isbn", "upc/ean"],
-  price: ["variant price", "price", "msrp", "retail price", "rrp", "map price", "selling price"],
-  cost: ["cost per item", "cost", "wholesale cost", "unit cost", "unit net", "dealer cost", "wholesale"],
-  qty: ["variant inventory qty", "qty", "quantity", "stock", "available", "on hand", "inventory"],
+  handle: ["handle", "style code", "style_code", "product handle", "parent sku"],
+  title: ["title", "product title", "product_title", "item name", "name"],
+  sku: ["variant sku", "sku", "sku_code", "sku code", "vendor sku", "item sku", "item code", "part number", "style sku"],
+  barcode: ["variant barcode", "barcode", "upc", "upc_barcode", "upc barcode", "ean", "gtin", "isbn", "upc/ean"],
+  price: ["variant price", "price", "msrp", "retail msrp", "retail_msrp", "retail price", "rrp", "map price", "selling price"],
+  compareAt: ["variant compare at price", "compare at price", "compare_at_price", "list price"],
+  cost: ["cost per item", "cost", "wholesale cost", "wholesale_cost", "unit cost", "unit net", "dealer cost", "wholesale"],
+  qty: ["variant inventory qty", "qty", "avail qty", "avail_qty", "quantity", "stock", "available", "on hand", "inventory"],
+};
+
+const CANONICAL_SHOPIFY_HEADER = {
+  handle: "Handle",
+  title: "Title",
+  sku: "Variant SKU",
+  barcode: "Variant Barcode",
+  price: "Variant Price",
+  compareAt: "Variant Compare At Price",
+  cost: "Cost per item",
+  qty: "Variant Inventory Qty",
 };
 
 const COPY_OVERWRITE_COLUMNS = [
@@ -26,8 +48,30 @@ const COPY_OVERWRITE_COLUMNS = [
   "seo title",
   "seo description",
   "image src",
-  "title",
 ];
+
+const CURRENCY_PATTERNS = [
+  { regex: /\bCA\$\s*/i, code: "CAD", symbol: "CA$" },
+  { regex: /\bC\$\s*/i, code: "CAD", symbol: "C$" },
+  { regex: /\bUS\$\s*/i, code: "USD", symbol: "US$" },
+  { regex: /\bAU\$\s*/i, code: "AUD", symbol: "AU$" },
+  { regex: /\bNZ\$\s*/i, code: "NZD", symbol: "NZ$" },
+  { regex: /\bEUR\b/i, code: "EUR", symbol: "€" },
+  { regex: /\bGBP\b/i, code: "GBP", symbol: "£" },
+  { regex: /\bCAD\b/i, code: "CAD", symbol: "CA$" },
+  { regex: /\bUSD\b/i, code: "USD", symbol: "$" },
+  { regex: /\bAUD\b/i, code: "AUD", symbol: "AU$" },
+  { regex: /\bCHF\b/i, code: "CHF", symbol: "CHF" },
+  { regex: /€/, code: "EUR", symbol: "€" },
+  { regex: /£/, code: "GBP", symbol: "£" },
+  { regex: /\$/, code: "USD", symbol: "$" },
+  { regex: /¥/, code: "JPY", symbol: "¥" },
+  { regex: /₹/, code: "INR", symbol: "₹" },
+];
+
+function roundMoney(num) {
+  return Math.round((num + Number.EPSILON) * 100) / 100;
+}
 
 /**
  * RFC-4180-compatible lightweight CSV parser (supports quoted fields, escaped quotes, CRLF/LF).
@@ -82,14 +126,158 @@ function normalizeHeader(value) {
     .replace(/\s+/g, " ");
 }
 
-function parseMoney(raw) {
-  const cleaned = String(raw ?? "")
-    .trim()
-    .replace(/^[$£€¥]/, "")
-    .replace(/,/g, "");
-  if (!cleaned) return null;
-  const num = Number(cleaned);
-  return Number.isFinite(num) ? num : null;
+/**
+ * Parse US & European localized currency/price cells losslessly.
+ * Examples:
+ *   "1.249,99 €"   -> value: 1249.99, normalized: "1249.99", isEuCommaDecimal: true, currencyCode: "EUR"
+ *   "19,99"        -> value: 19.99,   normalized: "19.99",   isEuCommaDecimal: true, shopifyNaivePrice: "$1,999.00"
+ *   "£49.95"       -> value: 49.95,   normalized: "49.95",   currencyCode: "GBP"
+ *   "CA$ 1,499.00" -> value: 1499,    normalized: "1499.00", currencyCode: "CAD"
+ */
+export function parseLocalizedMoney(raw) {
+  const str = String(raw ?? "").trim();
+  if (!str) {
+    return {
+      ok: true,
+      empty: true,
+      value: null,
+      normalized: null,
+      isEuCommaDecimal: false,
+      currencyCode: null,
+      currencySymbol: null,
+      hasCurrencyMarker: false,
+      shopifyNaivePrice: null,
+      formulaError: false,
+    };
+  }
+  if (FORMULA_ERROR_RE.test(str)) {
+    return {
+      ok: false,
+      empty: false,
+      value: null,
+      normalized: null,
+      isEuCommaDecimal: false,
+      currencyCode: null,
+      currencySymbol: null,
+      hasCurrencyMarker: false,
+      shopifyNaivePrice: null,
+      formulaError: true,
+    };
+  }
+
+  let currencyCode = null;
+  let currencySymbol = null;
+  let working = str;
+  for (const pat of CURRENCY_PATTERNS) {
+    if (pat.regex.test(working)) {
+      if (!currencyCode) {
+        currencyCode = pat.code;
+        currencySymbol = pat.symbol;
+      }
+      working = working.replace(new RegExp(pat.regex.source, `${pat.regex.flags.replace(/g/g, "")}g`), " ");
+    }
+  }
+  working = working.replace(/[\u00A0\u202F']/g, "").replace(/\s+/g, " ").trim();
+
+  let negative = false;
+  if (/^\(.+\)$/.test(working)) {
+    negative = true;
+    working = working.slice(1, -1).trim();
+  }
+  if (working.startsWith("-")) {
+    negative = !negative;
+    working = working.slice(1).trim();
+  } else if (working.startsWith("+")) {
+    working = working.slice(1).trim();
+  }
+
+  // Strip spaces inside European thousands (e.g. "1 250,50")
+  const compact = working.replace(/(?<=\d)\s+(?=\d)/g, "");
+  if (!/^[\d.,]+$/.test(compact)) {
+    return {
+      ok: false,
+      empty: false,
+      value: null,
+      normalized: null,
+      isEuCommaDecimal: false,
+      currencyCode,
+      currencySymbol,
+      hasCurrencyMarker: Boolean(currencyCode),
+      shopifyNaivePrice: null,
+      formulaError: false,
+    };
+  }
+
+  const lastDot = compact.lastIndexOf(".");
+  const lastComma = compact.lastIndexOf(",");
+  let normalizedBody = compact;
+  let detectedFormat = "us";
+
+  if (lastDot !== -1 && lastComma !== -1) {
+    if (lastComma > lastDot) {
+      // European: 1.249,99
+      const intPart = compact.slice(0, lastComma);
+      if (!/^\d{1,3}(?:\.\d{3})+$/.test(intPart) || (compact.match(/,/g) || []).length > 1) {
+        return { ok: false, empty: false, value: null, normalized: null, isEuCommaDecimal: false, currencyCode, currencySymbol, hasCurrencyMarker: Boolean(currencyCode), shopifyNaivePrice: null, formulaError: false };
+      }
+      detectedFormat = "eu";
+      normalizedBody = compact.replace(/\./g, "").replace(",", ".");
+    } else {
+      // US/UK: 1,249.99
+      const intPart = compact.slice(0, lastDot);
+      if (!/^\d{1,3}(?:,\d{3})+$/.test(intPart) || (compact.match(/\./g) || []).length > 1) {
+        return { ok: false, empty: false, value: null, normalized: null, isEuCommaDecimal: false, currencyCode, currencySymbol, hasCurrencyMarker: Boolean(currencyCode), shopifyNaivePrice: null, formulaError: false };
+      }
+      detectedFormat = "us";
+      normalizedBody = compact.replace(/,/g, "");
+    }
+  } else if (lastComma !== -1) {
+    const commaCount = (compact.match(/,/g) || []).length;
+    if (commaCount === 1 && /^\d+,\d{1,2}$/.test(compact)) {
+      detectedFormat = "eu";
+      normalizedBody = compact.replace(",", ".");
+    } else if (/^\d{1,3}(?:,\d{3})+$/.test(compact)) {
+      detectedFormat = "us";
+      normalizedBody = compact.replace(/,/g, "");
+    } else {
+      return { ok: false, empty: false, value: null, normalized: null, isEuCommaDecimal: false, currencyCode, currencySymbol, hasCurrencyMarker: Boolean(currencyCode), shopifyNaivePrice: null, formulaError: false };
+    }
+  } else if (lastDot !== -1 && (compact.match(/\./g) || []).length > 1) {
+    if (/^\d{1,3}(?:\.\d{3})+$/.test(compact)) {
+      detectedFormat = "eu";
+      normalizedBody = compact.replace(/\./g, "");
+    } else {
+      return { ok: false, empty: false, value: null, normalized: null, isEuCommaDecimal: false, currencyCode, currencySymbol, hasCurrencyMarker: Boolean(currencyCode), shopifyNaivePrice: null, formulaError: false };
+    }
+  }
+
+  const num = Number(normalizedBody);
+  if (!Number.isFinite(num)) {
+    return { ok: false, empty: false, value: null, normalized: null, isEuCommaDecimal: false, currencyCode, currencySymbol, hasCurrencyMarker: Boolean(currencyCode), shopifyNaivePrice: null, formulaError: false };
+  }
+
+  const signedValue = roundMoney(negative ? -num : num);
+  const isEuCommaDecimal = detectedFormat === "eu" && compact.includes(",") && EU_DECIMAL_NUMERIC_RE.test(compact);
+  let shopifyNaivePrice = null;
+  if (isEuCommaDecimal && /^\d+,\d{2}$/.test(compact)) {
+    const inflated = Number(compact.replace(",", ""));
+    if (Number.isFinite(inflated) && inflated > 0) {
+      shopifyNaivePrice = `$${inflated.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    }
+  }
+
+  return {
+    ok: true,
+    empty: false,
+    value: signedValue,
+    normalized: signedValue.toFixed(2),
+    isEuCommaDecimal,
+    currencyCode,
+    currencySymbol,
+    hasCurrencyMarker: Boolean(currencyCode),
+    shopifyNaivePrice,
+    formulaError: false,
+  };
 }
 
 export function detectHeaderRowIndex(rows) {
@@ -128,6 +316,30 @@ function matchColumns(headerRow) {
     }
   });
   return mapping;
+}
+
+function sanitizeFormulaCell(rawValue, allowNumericSign = false) {
+  const text = String(rawValue ?? "");
+  if (!text) return { value: "", neutralized: false };
+  if (FORMULA_INJECTION_RE.test(text)) {
+    if (allowNumericSign && PURE_SIGNED_NUMBER_RE.test(text.trim())) {
+      return { value: text.trim(), neutralized: false };
+    }
+    return { value: `'${text}`, neutralized: true };
+  }
+  return { value: text, neutralized: false };
+}
+
+function encodeSafeCsvField(rawValue, { forceQuote = false, allowNumericSign = false } = {}) {
+  const { value } = sanitizeFormulaCell(rawValue, allowNumericSign);
+  const needsQuotes =
+    forceQuote ||
+    value.includes(",") ||
+    value.includes('"') ||
+    value.includes("\n") ||
+    value.includes("\r");
+  if (!needsQuotes) return value;
+  return `"${value.replace(/"/g, '""')}"`;
 }
 
 export function analyzeSupplierCsv(csvText, options = {}) {
@@ -177,15 +389,35 @@ export function analyzeSupplierCsv(csvText, options = {}) {
     .filter((c) => COPY_OVERWRITE_COLUMNS.includes(c.norm));
   const blankCountsByCopyCol = new Map();
 
+  let cleanRowCount = 0;
+  let quarantinedRowCount = 0;
+  let euDecimalFixes = 0;
+  let currencySymbolFixes = 0;
+  let scientificBarcodesCleared = 0;
+  let leadingZeroBarcodesLocked = 0;
+  let formulaCellsNeutralized = 0;
+  const sampleCellFixes = [];
+  const quarantinedRows = [];
+
+  const pushSampleFix = (fix) => {
+    if (sampleCellFixes.length < 15) {
+      sampleCellFixes.push(fix);
+    }
+  };
+
   for (let i = 0; i < dataRows.length; i += 1) {
     const row = dataRows[i];
     const rowNumber = headerRowIndex + 2 + i;
     const sku = columns.sku ? String(row[columns.sku.index] ?? "").trim() : "";
     const skuLabel = sku || `(row ${rowNumber})`;
+    let rowBlockedReason = null;
+    let rowBlockedObserved = "";
 
     // 1. Missing or duplicate SKU
     if (columns.sku) {
       if (!sku) {
+        rowBlockedReason = "missing_sku";
+        rowBlockedObserved = "(empty)";
         findings.push({
           severity: "error",
           category: "missing_sku",
@@ -198,6 +430,8 @@ export function analyzeSupplierCsv(csvText, options = {}) {
       } else {
         const key = sku.toLowerCase();
         if (seenSkus.has(key)) {
+          rowBlockedReason = "duplicate_sku";
+          rowBlockedObserved = `duplicate of row ${seenSkus.get(key)}`;
           findings.push({
             severity: "error",
             category: "duplicate_sku",
@@ -218,6 +452,15 @@ export function analyzeSupplierCsv(csvText, options = {}) {
       const barcode = String(row[columns.barcode.index] ?? "").trim();
       if (barcode) {
         if (SCIENTIFIC_RE.test(barcode)) {
+          scientificBarcodesCleared += 1;
+          pushSampleFix({
+            row: rowNumber,
+            sku: skuLabel,
+            column: columns.barcode.header,
+            before: barcode,
+            after: "(cleared — bad E+11)",
+            reason: "scientific_barcode_cleared",
+          });
           findings.push({
             severity: "error",
             category: "barcode_scientific",
@@ -228,6 +471,15 @@ export function analyzeSupplierCsv(csvText, options = {}) {
             detail: "Corrupted scientific-notation barcode (Excel General format). Breaks Shopify POS scans and Google GTINs.",
           });
         } else if (DIGITS_ONLY_RE.test(barcode) && barcode.startsWith("0")) {
+          leadingZeroBarcodesLocked += 1;
+          pushSampleFix({
+            row: rowNumber,
+            sku: skuLabel,
+            column: columns.barcode.header,
+            before: barcode,
+            after: `"${barcode}"`,
+            reason: "leading_zero_locked",
+          });
           findings.push({
             severity: "warning",
             category: "barcode_leading_zero",
@@ -251,11 +503,74 @@ export function analyzeSupplierCsv(csvText, options = {}) {
       }
     }
 
-    // 3. $0, negative, or below-cost prices
+    // 3. European comma decimals, currency symbols, $0 & below-cost prices
+    const moneyCols = [
+      { key: "price", col: columns.price },
+      { key: "cost", col: columns.cost },
+      { key: "compareAt", col: columns.compareAt },
+    ];
+    const parsedMoney = {};
+    for (const item of moneyCols) {
+      if (!item.col) continue;
+      const rawVal = String(row[item.col.index] ?? "").trim();
+      const parsed = parseLocalizedMoney(rawVal);
+      parsedMoney[item.key] = { raw: rawVal, parsed };
+
+      if (parsed.ok && !parsed.empty) {
+        if (parsed.isEuCommaDecimal) {
+          euDecimalFixes += 1;
+          if (parsed.hasCurrencyMarker) currencySymbolFixes += 1;
+          const naiveNote = parsed.shopifyNaivePrice
+            ? ` (prevents Shopify misimporting ${rawVal} as ${parsed.shopifyNaivePrice})`
+            : "";
+          pushSampleFix({
+            row: rowNumber,
+            sku: skuLabel,
+            column: item.col.header,
+            before: rawVal,
+            after: parsed.normalized,
+            reason: "eu_comma_decimal",
+          });
+          findings.push({
+            severity: "warning",
+            category: "eu_comma_decimal",
+            row: rowNumber,
+            sku: skuLabel,
+            column: item.col.header,
+            value: `${rawVal} -> ${parsed.normalized}`,
+            detail: `European comma decimal detected${naiveNote}. Normalize to plain dot decimal before Shopify import.`,
+          });
+        } else if (parsed.hasCurrencyMarker && parsed.currencyCode !== "USD") {
+          currencySymbolFixes += 1;
+          pushSampleFix({
+            row: rowNumber,
+            sku: skuLabel,
+            column: item.col.header,
+            before: rawVal,
+            after: parsed.normalized,
+            reason: "currency_symbol",
+          });
+          findings.push({
+            severity: "warning",
+            category: "currency_symbol",
+            row: rowNumber,
+            sku: skuLabel,
+            column: item.col.header,
+            value: `${rawVal} -> ${parsed.normalized}`,
+            detail: `Currency marker (${parsed.currencyCode} ${parsed.currencySymbol ?? ""}) in numeric column — strip before Shopify CSV import.`,
+          });
+        }
+      }
+    }
+
     if (columns.price) {
-      const rawPrice = String(row[columns.price.index] ?? "").trim();
-      const price = parseMoney(rawPrice);
+      const { raw: rawPrice, parsed: priceParsed } = parsedMoney.price;
+      const price = priceParsed.ok && !priceParsed.empty ? priceParsed.value : null;
       if (rawPrice === "" || price === null || price <= 0) {
+        if (!rowBlockedReason) {
+          rowBlockedReason = "price_zero_or_invalid";
+          rowBlockedObserved = rawPrice || "(empty)";
+        }
         findings.push({
           severity: "error",
           category: "price_zero_or_invalid",
@@ -266,9 +581,13 @@ export function analyzeSupplierCsv(csvText, options = {}) {
           detail: "Missing, $0, or negative retail price risks publishing free/mispriced products live.",
         });
       } else if (columns.cost) {
-        const rawCost = String(row[columns.cost.index] ?? "").trim();
-        const cost = parseMoney(rawCost);
+        const { raw: rawCost, parsed: costParsed } = parsedMoney.cost;
+        const cost = costParsed.ok && !costParsed.empty ? costParsed.value : null;
         if (cost !== null && cost > 0 && price <= cost) {
+          if (!rowBlockedReason) {
+            rowBlockedReason = "price_below_cost";
+            rowBlockedObserved = `${rawPrice} <= cost ${rawCost}`;
+          }
           findings.push({
             severity: "error",
             category: "price_below_cost",
@@ -282,16 +601,60 @@ export function analyzeSupplierCsv(csvText, options = {}) {
       }
     }
 
-    // 4. Track blank copy/description cells that can wipe live Shopify fields
+    // 4. OWASP formula-injection check on non-numeric cells
+    for (let c = 0; c < headers.length; c += 1) {
+      if (columns.price?.index === c || columns.cost?.index === c || columns.compareAt?.index === c || columns.qty?.index === c) {
+        continue;
+      }
+      const val = String(row[c] ?? "").trim();
+      if (!val) continue;
+      const sanitized = sanitizeFormulaCell(val, false);
+      if (sanitized.neutralized) {
+        formulaCellsNeutralized += 1;
+        pushSampleFix({
+          row: rowNumber,
+          sku: skuLabel,
+          column: headers[c]?.trim() || `Col_${c + 1}`,
+          before: val,
+          after: sanitized.value,
+          reason: "formula_injection",
+        });
+        findings.push({
+          severity: "warning",
+          category: "formula_injection",
+          row: rowNumber,
+          sku: skuLabel,
+          column: headers[c]?.trim() || `Col_${c + 1}`,
+          value: val,
+          detail: "Cell starts with =, +, -, or @ (spreadsheet formula injection trigger). Prefix with apostrophe on export.",
+        });
+      }
+    }
+
+    // 5. Track blank copy/description cells that can wipe live Shopify fields
     for (const col of copyColIndices) {
       const val = String(row[col.idx] ?? "").trim();
       if (val === "") {
         blankCountsByCopyCol.set(col.header, (blankCountsByCopyCol.get(col.header) ?? 0) + 1);
       }
     }
+
+    if (rowBlockedReason) {
+      quarantinedRowCount += 1;
+      quarantinedRows.push({
+        row: rowNumber,
+        sku: skuLabel,
+        reason: rowBlockedReason,
+        observed: rowBlockedObserved,
+      });
+    } else {
+      cleanRowCount += 1;
+    }
   }
 
+  const blankRiskColumnsOmitted = [];
   for (const [colHeader, count] of blankCountsByCopyCol.entries()) {
+    blankRiskColumnsOmitted.push(colHeader);
     findings.push({
       severity: "warning",
       category: "blank_overwrite",
@@ -315,5 +678,132 @@ export function analyzeSupplierCsv(csvText, options = {}) {
     warningCount,
     status: errorCount > 0 ? "FAIL" : warningCount > 0 ? "WARN" : "PASS",
     findings,
+    repairPreview: {
+      strippedCoverRows: headerRowIndex,
+      cleanRowCount,
+      quarantinedRowCount,
+      euDecimalFixes,
+      currencySymbolFixes,
+      scientificBarcodesCleared,
+      leadingZeroBarcodesLocked,
+      formulaCellsNeutralized,
+      blankRiskColumnsOmitted,
+      sampleCellFixes,
+      quarantinedRows,
+    },
+  };
+}
+
+/**
+ * Produce a UTF-8 BOM, formula-safe, European-decimal-normalized Shopify CSV from raw supplier input.
+ * Unsafe rows ($0/below-cost/duplicate/missing SKU) are isolated rather than silently published.
+ */
+export function buildCleanRepairCsv(csvText, options = {}) {
+  const rows = parseCsv(csvText);
+  if (rows.length < 2) {
+    return { ok: false, error: "CSV must contain at least a header row and one product row.", csvText: "" };
+  }
+
+  const headerRowIndex =
+    typeof options.headerRowIndex === "number" ? options.headerRowIndex : detectHeaderRowIndex(rows);
+  const headers = rows[headerRowIndex] ?? [];
+  const dataRows = rows.slice(headerRowIndex + 1);
+  const columns = matchColumns(headers);
+
+  // Determine blank-risk copy columns to omit
+  const omittedColIndices = new Set();
+  for (let c = 0; c < headers.length; c += 1) {
+    const norm = normalizeHeader(headers[c]);
+    if (!COPY_OVERWRITE_COLUMNS.includes(norm)) continue;
+    const hasBlank = dataRows.some((r) => String(r[c] ?? "").trim() === "");
+    if (hasBlank) omittedColIndices.add(c);
+  }
+
+  const keptColumns = [];
+  for (let c = 0; c < headers.length; c += 1) {
+    if (omittedColIndices.has(c)) continue;
+    let mappedKey = null;
+    for (const [k, meta] of Object.entries(columns)) {
+      if (meta.index === c) {
+        mappedKey = k;
+        break;
+      }
+    }
+    keptColumns.push({
+      sourceIdx: c,
+      mappedKey,
+      shopifyHeader: mappedKey ? CANONICAL_SHOPIFY_HEADER[mappedKey] : headers[c].trim(),
+    });
+  }
+
+  const seenSkus = new Set();
+  const cleanRows = [];
+  let quarantinedCount = 0;
+
+  for (const row of dataRows) {
+    const sku = columns.sku ? String(row[columns.sku.index] ?? "").trim() : "";
+    if (columns.sku) {
+      if (!sku) {
+        quarantinedCount += 1;
+        continue;
+      }
+      const normSku = sku.toLowerCase();
+      if (seenSkus.has(normSku)) {
+        quarantinedCount += 1;
+        continue;
+      }
+      seenSkus.add(normSku);
+    }
+
+    if (columns.price) {
+      const priceParsed = parseLocalizedMoney(row[columns.price.index]);
+      if (!priceParsed.ok || priceParsed.empty || priceParsed.value <= 0) {
+        quarantinedCount += 1;
+        continue;
+      }
+      if (columns.cost) {
+        const costParsed = parseLocalizedMoney(row[columns.cost.index]);
+        if (costParsed.ok && !costParsed.empty && costParsed.value > 0 && priceParsed.value <= costParsed.value) {
+          quarantinedCount += 1;
+          continue;
+        }
+      }
+    }
+
+    const outRow = keptColumns.map((col) => {
+      const rawVal = String(row[col.sourceIdx] ?? "").trim();
+      if (col.mappedKey === "barcode") {
+        if (SCIENTIFIC_RE.test(rawVal)) return "";
+        return rawVal;
+      }
+      if (col.mappedKey === "price" || col.mappedKey === "cost" || col.mappedKey === "compareAt") {
+        const parsed = parseLocalizedMoney(rawVal);
+        return parsed.ok && !parsed.empty ? parsed.normalized : rawVal;
+      }
+      return rawVal;
+    });
+    cleanRows.push(outRow);
+  }
+
+  const headerLine = keptColumns.map((c) => encodeSafeCsvField(c.shopifyHeader)).join(",");
+  const bodyLines = cleanRows.map((outRow) =>
+    outRow
+      .map((cell, idx) => {
+        const col = keptColumns[idx];
+        const isLeadingZeroBarcode = col.mappedKey === "barcode" && /^0\d{5,}$/.test(cell);
+        return encodeSafeCsvField(cell, {
+          forceQuote: isLeadingZeroBarcode,
+          allowNumericSign: col.mappedKey === "qty",
+        });
+      })
+      .join(","),
+  );
+
+  return {
+    ok: true,
+    cleanRowCount: cleanRows.length,
+    quarantinedCount,
+    headers: keptColumns.map((c) => c.shopifyHeader),
+    csvText: `${UTF8_BOM}${[headerLine, ...bodyLines].join("\r\n")}\r\n`,
   };
 }

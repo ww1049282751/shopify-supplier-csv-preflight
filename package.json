@@ -1,7 +1,7 @@
 {
   "name": "shopify-supplier-csv-preflight",
-  "version": "1.0.0",
-  "description": "Zero-dependency CLI pre-flight checker for Shopify supplier CSV files: catches scientific-notation barcodes (8.91E+11), leading-zero risks, duplicate/missing SKUs, $0/below-cost prices, cover-row header drift, and blank-cell overwrites.",
+  "version": "0.2.0",
+  "description": "Zero-dependency CLI pre-flight checker & repair previewer for Shopify supplier CSV files: catches scientific-notation barcodes (8.91E+11), European comma decimals (1.249,99 € / 19,99), leading-zero risks, duplicate/missing SKUs, $0/below-cost prices, cover-row header drift, formula injection, and blank-cell overwrites.",
   "type": "module",
   "bin": {
     "shopify-csv-preflight": "./bin/cli.mjs"
@@ -9,7 +9,8 @@
   "exports": "./src/preflight.mjs",
   "scripts": {
     "test": "node --test test/preflight.test.mjs",
-    "demo": "node bin/cli.mjs samples/dirty-supplier-sample.csv"
+    "demo": "node bin/cli.mjs samples/dirty-supplier-sample.csv",
+    "demo:eu": "node bin/cli.mjs samples/eu-wholesale-dirty-sample.csv"
   },
   "keywords": [
     "shopify",
@@ -21,7 +22,10 @@
     "supplier",
     "wholesale",
     "ecommerce",
-    "preflight"
+    "preflight",
+    "european-decimal",
+    "shopify-templates",
+    "woocommerce"
   ],
   "license": "MIT",
   "engines": {
