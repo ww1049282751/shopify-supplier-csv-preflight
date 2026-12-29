@@ -12,7 +12,7 @@
   "landingPage": "/wp-admin/admin.php?page=rowlatch",
   "preferredVersions": {
     "php": "8.2",
-    "wp": "6.7"
+    "wp": "latest"
   },
   "features": {
     "networking": true
