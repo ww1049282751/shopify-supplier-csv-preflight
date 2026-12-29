@@ -1,0 +1,71 @@
+{
+  "$schema": "https://playground.wordpress.net/blueprint-schema.json",
+  "meta": {
+    "title": "RowLatch – Supplier CSV & Excel Import for WooCommerce (Live Sandbox)",
+    "description": "Pre-installs WooCommerce, seeds 4 realistic catalog items with leading-zero UPC barcodes and wholesale costs, writes a dirty supplier CSV sample, and launches RowLatch with instant Before -> After diff preview.",
+    "author": "Crisplo Studio",
+    "categories": [
+      "eCommerce",
+      "WooCommerce"
+    ]
+  },
+  "landingPage": "/wp-admin/admin.php?page=rowlatch",
+  "preferredVersions": {
+    "php": "8.2",
+    "wp": "6.7"
+  },
+  "features": {
+    "networking": true
+  },
+  "steps": [
+    {
+      "step": "login",
+      "username": "admin",
+      "password": "password"
+    },
+    {
+      "step": "installPlugin",
+      "pluginData": {
+        "resource": "wordpress.org/plugins",
+        "slug": "woocommerce"
+      },
+      "options": {
+        "activate": true
+      }
+    },
+    {
+      "step": "installPlugin",
+      "pluginData": {
+        "resource": "url",
+        "url": "https://raw.githubusercontent.com/ww1049282751/shopify-supplier-csv-preflight/main/woo-playground/rowlatch-free.zip"
+      },
+      "options": {
+        "activate": true
+      }
+    },
+    {
+      "step": "setSiteOptions",
+      "options": {
+        "woocommerce_currency": "USD",
+        "woocommerce_manage_stock": "yes",
+        "woocommerce_onboarding_profile": {
+          "skipped": true
+        },
+        "rowlatch_playground_demo": "1"
+      }
+    },
+    {
+      "step": "mkdir",
+      "path": "/wordpress/wp-content/uploads/rowlatch-demo"
+    },
+    {
+      "step": "writeFile",
+      "path": "/wordpress/wp-content/uploads/rowlatch-demo/acme-dirty-supplier-sample.csv",
+      "data": "ACME OUTDOOR WHOLESALE — SPRING RESTOCK PRICE LIST (DO NOT DISTRIBUTE)\r\nPrepared 2026-12-29 | Currency: USD\r\nVendor SKU,Style Code,Product Name,Color,Size,UPC Barcode,Wholesale Cost,Retail Price,Qty Available\r\nRL-TRAIL-BLK-M,RL-TRAIL,Alpine Trail Jacket,Black,M,007482910411,42.00,119.99,28\r\nRL-TRAIL-BLK-L,RL-TRAIL,Alpine Trail Jacket,Black,L,007482910428,42.00,119.99,\r\nRL-PACK-22L,RL-PACK,Summit Daypack 22L,,,8.91E+11,29.50,89.00,15\r\nRL-SOCK-MER-S,RL-SOCK,Merino Trail Socks,Slate,S,008112233445,8.50,0.00,60\r\nRL-CAP-NVY,RL-CAP,Ultralight Running Cap,Navy,One Size,008112233999,18.00,14.00,40\r\nRL-TRAIL-BLK-M,RL-TRAIL,Alpine Trail Jacket Duplicate Row,Black,M,007482910411,42.00,119.99,28\r\nRL-MUG-TI-450,RL-MUG,Titanium Camp Mug 450ml,,,009445566778,11.00,34.99,52\r\n"
+    },
+    {
+      "step": "runPHP",
+      "code": "<?php require '/wordpress/wp-load.php'; if ( class_exists( 'WC_Product_Simple' ) ) { $seed_items = array( array( 'name' => 'Alpine Trail Jacket (Black / M)', 'sku' => 'RL-TRAIL-BLK-M', 'price' => '109.00', 'qty' => 14, 'gtin' => '007482910411', 'cost' => '39.50' ), array( 'name' => 'Alpine Trail Jacket (Black / L)', 'sku' => 'RL-TRAIL-BLK-L', 'price' => '109.00', 'qty' => 11, 'gtin' => '007482910428', 'cost' => '39.50' ), array( 'name' => 'Summit Daypack 22L', 'sku' => 'RL-PACK-22L', 'price' => '84.00', 'qty' => 9, 'gtin' => '007482910555', 'cost' => '28.00' ), array( 'name' => 'Merino Trail Socks (Slate / S)', 'sku' => 'RL-SOCK-MER-S', 'price' => '19.00', 'qty' => 35, 'gtin' => '008112233445', 'cost' => '8.50' ) ); foreach ( $seed_items as $item ) { $p = new WC_Product_Simple(); $p->set_name( $item['name'] ); $p->set_sku( $item['sku'] ); $p->set_regular_price( $item['price'] ); $p->set_manage_stock( true ); $p->set_stock_quantity( $item['qty'] ); $p->set_status( 'publish' ); if ( method_exists( $p, 'set_global_unique_id' ) ) { $p->set_global_unique_id( $item['gtin'] ); } $p->update_meta_data( '_rowlatch_cost', $item['cost'] ); $p->save(); } }"
+    }
+  ]
+}
